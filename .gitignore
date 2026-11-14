@@ -1,0 +1,41 @@
+# --- Vendored third-party trees (fetch with scripts/fetch_deps.sh) ------
+/onnxruntime/
+/onnxruntime-dist/
+/onnxruntime-web/
+/CUI/
+/miniaudio-master/
+/build_native/
+
+# --- Build outputs ------------------------------------------------------
+/build/
+*.o
+*.a
+*.so*
+/quran_asr
+/tests/test_fbank
+/tests/exploratory/*.o
+
+# --- Models (large binaries; tokens.txt is committed) -------------------
+/models/*.onnx
+/models/*.ort
+/models/*.bin
+/models/*.onnx.data
+
+# --- Python -------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Generated validation dumps ----------------------------------------
+/tests/fbank_c.txt
+/tests/golden/fbank_c.txt
+*.dump
+/tmp/
+
+# --- Editor / OS --------------------------------------------------------
+*.swp
+.DS_Store
+.idea/
+.vscode/
+*.old
