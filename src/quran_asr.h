@@ -39,6 +39,8 @@ typedef struct QuranAsr QuranAsr;
 /* Callbacks */
 typedef void (*QuranAsrPartialCb)(const char* text, float confidence, void* user_data);
 typedef void (*QuranAsrFinalCb)(const char* text, void* user_data);
+typedef void (*QuranAsrLogProbCb)(const float* log_probs, int num_frames,
+                                  int vocab_size, int step, void* user_data);
 
 /* Initialize ASR engine with deterministic single-threaded defaults.
  * Returns engine handle or NULL on failure (check quran_asr_last_error(NULL)). */
@@ -65,6 +67,9 @@ void quran_asr_set_partial_cb(QuranAsr* asr, QuranAsrPartialCb cb, void* user_da
 
 /* Set callback for final result (invoked by quran_asr_flush) */
 void quran_asr_set_final_cb(QuranAsr* asr, QuranAsrFinalCb cb, void* user_data);
+
+/* Set optional callback for raw 25 Hz log-probabilities per step */
+void quran_asr_set_logprob_cb(QuranAsr* asr, QuranAsrLogProbCb cb, void* user_data);
 
 /* Reset decoding state for a new stream without reloading the model */
 void quran_asr_reset(QuranAsr* asr);

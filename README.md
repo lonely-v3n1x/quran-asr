@@ -26,12 +26,16 @@ src/                 C99 + x86-64 AVX2/FMA engine and headless CLI
   ctc.c                greedy CTC collapse with blank-reset & confidence
   fbank.[ch]           Kaldi fbank (256-pt f64 FFT, sparse mel, C99 fallback)
   fbank_avx2.S         x86-64 AVX2/FMA kernels (256-pt FFT, mel dot, f32 argmax)
+  quran_tracker.[ch]   6,236-ayah Shazam verse tracker & binary index
+  quran_tutor.[ch]     deterministic reciter tutor, harakat check & tajwid analyzer
   wav_io.[ch]          miniaudio WAV/FLAC/MP3/OGG reader (16 kHz mono float32)
-  main.c               headless CLI: --file, --wav, --mic, --bench
-tools/               Python reference + cross-validation harness
-tests/               unit tests, fbank golden, and transcript gate
+  main.c               headless CLI: --file, --wav, --mic, --bench, --track, --tutor
+wasm/                C99 -> WebAssembly reactor bridge (qasr_wasm.c)
+web/                 100% offline browser PWA (IndexedDB + Service Worker + ORT Web)
+tools/               Python reference, cross-validation & tracker/tutor benchmarks
+tests/               unit, tracker, tutor, WASM parity, fbank golden & transcript gates
 models/              tokens.txt (committed); *.onnx fetched separately
-scripts/             fetch_deps.sh, fetch_models.sh, golden_test.sh
+scripts/             fetch_deps.sh, fetch_models.sh, fetch_web_deps.sh, golden_test.sh
 docs/                PHASE0_SUMMARY, VALIDATION, README_MODULE
 ```
 
@@ -46,12 +50,25 @@ Third-party trees (`miniaudio`, ONNX Runtime) and the 73 MB model are
 python3 scripts/fetch_quran_data.py  # fetch 6,236-ayah corpus + benchmark clips
 make index                     # build data/quran_index.bin (3.59 MB)
 make                           # builds libquran_asr.a, libquran_asr.so, ./quran_asr
-make test                      # unit + tracker + fbank golden gate
+make test                      # unit + tracker + tutor + fbank golden gate
 make golden                    # transcript gate (needs model + ORT)
 make bench-tracker             # automated multi-reciter Shazam tracker benchmark
+make bench-tutor               # automated 22-clip Reciter Tutor & Tajwid benchmark
 ./quran_asr --file tests/data/fatiha8s.raw --bench --track
 ./quran_asr --wav  tests/data/fatiha8s.wav --bench --track
-./quran_asr --mic --track
+./quran_asr --wav  tests/benchmark/audio/ar.alafasy/fatiha.wav --tutor 1:1-7 --tutor-json
+./quran_asr --wav  tests/data/fatiha8s.wav --tutor-auto
+./quran_asr --mic --track --tutor-auto
+```
+
+### Offline Browser PWA (WASM + ONNX Runtime Web)
+
+```bash
+./scripts/fetch_web_deps.sh    # fetch onnxruntime-web@1.22.0 into web/vendor/
+make wasm                      # compile C99 DSP/CTC/Tracker/Tutor -> web/wasm/qasr_core.wasm
+make web                       # stage assets (tokens.txt, quran_index.bin, *.onnx) -> web/assets/
+node tests/test_wasm_parity.mjs # verify WASM bit-exact parity vs C & tutor faults
+python3 web/serve.py 8080      # start COOP/COEP local PWA server at http://localhost:8080
 ```
 
 Model/token paths resolve in this order: `--model`/`--tokens` flags →

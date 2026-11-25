@@ -12,6 +12,7 @@
 
 #include "quran_asr.h"
 #include "quran_tracker.h"
+#include "quran_tutor.h"
 #include "fbank.h"
 #include "wav_io.h"
 #define MINIAUDIO_IMPLEMENTATION
@@ -50,6 +51,7 @@ typedef struct {
 
     /* Optional Shazam verse tracker */
     QuranTracker* tracker;
+    bool track_mode;
     QuranTrackResult last_track;
     bool have_track;
     int lock_step;
@@ -57,6 +59,16 @@ typedef struct {
     double track_sum_ms;
     double track_max_ms;
     int track_calls;
+
+    /* Optional Reciter Tutor */
+    bool tutor_mode;
+    bool tutor_auto;
+    bool tutor_json;
+    int tutor_surah;
+    int tutor_ayah0;
+    int tutor_ayah1;
+    size_t tutor_prev_tlen;
+    int silent_steps;
 } CliRunStats;
 
 static const char* track_state_str(QuranTrackState st) {
@@ -68,7 +80,7 @@ static const char* track_state_str(QuranTrackState st) {
 }
 
 static void update_tracker_step(const QuranAsr* asr, CliRunStats* st) {
-    if (!st || !st->tracker) return;
+    if (!st || !st->tracker || !st->track_mode) return;
 
     QuranTrackResult res;
     if (!quran_tracker_update(st->tracker, quran_asr_get_transcript(asr), &res)) return;
@@ -110,6 +122,16 @@ static void record_step_timings(const QuranAsr* asr, CliRunStats* st, int prev_s
         if (inf > st->infer_max_ms) st->infer_max_ms = inf;
         st->steps = cur_steps;
         update_tracker_step(asr, st);
+
+        if (st->tutor_mode) {
+            size_t tlen = strlen(quran_asr_get_transcript(asr));
+            if (tlen > st->tutor_prev_tlen) {
+                st->tutor_prev_tlen = tlen;
+                st->silent_steps = 0;
+            } else {
+                st->silent_steps++;
+            }
+        }
     }
 }
 
@@ -139,7 +161,7 @@ static void print_bench_summary(const CliRunStats* st, int64_t total_samples) {
 }
 
 static void print_track_summary(const CliRunStats* st) {
-    if (!st->tracker) return;
+    if (!st->tracker || !st->track_mode) return;
     const QuranTrackResult* r = &st->last_track;
     double avg_t = st->track_calls > 0 ? st->track_sum_ms / (double)st->track_calls : 0.0;
     printf("TRACK: state=%s surah=%d ayah=%d word=%d/%d score=%.3f margin=%.3f "
@@ -150,6 +172,40 @@ static void print_track_summary(const CliRunStats* st) {
            st->lock_step, st->lock_audio_s, avg_t, st->track_max_ms);
     if (st->have_track && r->ayah_text && r->ayah_text[0]) {
         printf("AYAH: %s (%d:%d) - %s\n", r->surah_name, r->surah, r->ayah, r->ayah_text);
+    }
+}
+
+static void print_tutor_summary(const QuranAsr* asr, const CliRunStats* st) {
+    if (!st->tutor_mode || !st->tracker) return;
+    int s = st->tutor_surah;
+    int a0 = st->tutor_ayah0;
+    int a1 = st->tutor_ayah1;
+    if (st->tutor_auto && st->have_track && st->last_track.surah > 0) {
+        s = st->last_track.surah;
+        a0 = 1;
+        a1 = st->last_track.ayah;
+    }
+    if (s <= 0 || a0 <= 0 || a1 < a0) return;
+
+    QuranTutorReport rep;
+    if (!quran_tutor_evaluate(st->tracker, s, a0, a1,
+                              quran_asr_get_transcript(asr),
+                              st->silent_steps, true, &rep)) {
+        return;
+    }
+
+    printf("TUTOR: surah=%d ayah=%d-%d words=%d correct=%d harakah=%d wrong=%d skipped=%d "
+           "pending=%d acc=%.3f madd_exp=%d madd_heard=%d max_madd=%d madd_warn=%d\n",
+           rep.surah, rep.ayah_start, rep.ayah_end, rep.num_words,
+           rep.words_correct, rep.words_harakah, rep.words_wrong,
+           rep.words_skipped, rep.words_pending, rep.word_accuracy,
+           rep.tajwid.expected_madd_long, rep.tajwid.heard_madd_long,
+           rep.tajwid.max_madd_counts, rep.tajwid.madd_short_warning ? 1 : 0);
+
+    if (st->tutor_json) {
+        char jbuf[16384];
+        quran_tutor_report_to_json(&rep, jbuf, sizeof(jbuf));
+        printf("TUTOR_JSON: %s\n", jbuf);
     }
 }
 
@@ -336,6 +392,7 @@ static int run_samples(QuranAsr* asr, const float* samples, size_t sample_count,
     printf("TRANSCRIPT: %s\n", quran_asr_get_transcript(asr));
     printf("Steps: %d\n", quran_asr_get_step_count(asr));
     print_track_summary(st);
+    print_tutor_summary(asr, st);
     if (do_bench) {
         print_bench_summary(st, quran_asr_get_total_samples(asr));
     }
@@ -495,6 +552,7 @@ static int run_mic_mode(QuranAsr* asr, bool do_bench, CliRunStats* st) {
     printf("TRANSCRIPT: %s\n", quran_asr_get_transcript(asr));
     printf("Steps: %d\n", quran_asr_get_step_count(asr));
     print_track_summary(st);
+    print_tutor_summary(asr, st);
 
     unsigned overflows = 0;
     size_t dropped = 0;
@@ -522,6 +580,9 @@ static void usage(const char* argv0) {
         "  --model <path>       ONNX model path\n"
         "  --tokens <path>      tokens.txt path\n"
         "  --track              enable 6,236-ayah Shazam verse tracking\n"
+        "  --tutor <S:A[-B]>    evaluate recitation against canonical passage\n"
+        "  --tutor-auto         evaluate against Shazam-tracked surah:1..ayah\n"
+        "  --tutor-json         also emit TUTOR_JSON report line\n"
         "  --index <path>       binary index path (default: data/quran_index.bin)\n"
         "  --offset-s <sec>     skip initial seconds of audio input\n"
         "  --duration-s <sec>   process at most N seconds of audio input\n"
@@ -550,6 +611,10 @@ int main(int argc, char** argv) {
     const char* wav_path = NULL;
     bool mic_mode = false;
     bool track_mode = false;
+    bool tutor_mode = false;
+    bool tutor_auto = false;
+    bool tutor_json = false;
+    int tutor_surah = 0, tutor_ayah0 = 0, tutor_ayah1 = 0;
     bool flush_set = false;
     bool do_flush = false;
     bool do_bench = false;
@@ -567,6 +632,24 @@ int main(int argc, char** argv) {
             mic_mode = true;
         } else if (strcmp(argv[i], "--track") == 0) {
             track_mode = true;
+        } else if (strcmp(argv[i], "--tutor") == 0 && i + 1 < argc) {
+            const char* spec = argv[++i];
+            int s = 0, a0 = 0, a1 = 0;
+            if (sscanf(spec, "%d:%d-%d", &s, &a0, &a1) == 3) {
+                tutor_surah = s; tutor_ayah0 = a0; tutor_ayah1 = a1;
+            } else if (sscanf(spec, "%d:%d", &s, &a0) == 2) {
+                tutor_surah = s; tutor_ayah0 = a0; tutor_ayah1 = a0;
+            } else {
+                fprintf(stderr, "Invalid --tutor range '%s' (expected S:A or S:A-B)\n", spec);
+                return 2;
+            }
+            tutor_mode = true;
+        } else if (strcmp(argv[i], "--tutor-auto") == 0) {
+            tutor_mode = true;
+            tutor_auto = true;
+            track_mode = true;
+        } else if (strcmp(argv[i], "--tutor-json") == 0) {
+            tutor_json = true;
         } else if (strcmp(argv[i], "--index") == 0 && i + 1 < argc) {
             index_path = argv[++i];
         } else if (strcmp(argv[i], "--offset-s") == 0 && i + 1 < argc) {
@@ -608,7 +691,7 @@ int main(int argc, char** argv) {
     }
 
     QuranTracker* tracker = NULL;
-    if (track_mode) {
+    if (track_mode || tutor_mode) {
         tracker = quran_tracker_load(index_path);
         if (!tracker) {
             fprintf(stderr, "Failed to load Qur'an index: %s\n", index_path);
@@ -634,6 +717,13 @@ int main(int argc, char** argv) {
     memset(&st, 0, sizeof(st));
     st.quiet = quiet;
     st.tracker = tracker;
+    st.track_mode = track_mode;
+    st.tutor_mode = tutor_mode;
+    st.tutor_auto = tutor_auto;
+    st.tutor_json = tutor_json;
+    st.tutor_surah = tutor_surah;
+    st.tutor_ayah0 = tutor_ayah0;
+    st.tutor_ayah1 = tutor_ayah1;
 
     int rc;
     if (raw_path) {

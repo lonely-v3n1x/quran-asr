@@ -437,6 +437,33 @@ const char* quran_tracker_surah_name(const QuranTracker* tr, int surah) {
     return tr->surahs[surah - 1].name_en;
 }
 
+int quran_tracker_surah_ayah_count(const QuranTracker* tr, int surah) {
+    if (!tr || surah < 1 || (uint32_t)surah > tr->num_surahs) return 0;
+    return (int)tr->surahs[surah - 1].ayah_count;
+}
+
+int quran_tracker_ayah_word_count(const QuranTracker* tr, int surah, int ayah) {
+    int idx = find_ayah_idx(tr, surah, ayah);
+    if (idx < 0) return 0;
+    return (int)tr->ayahs[idx].word_count;
+}
+
+bool quran_tracker_get_word(const QuranTracker* tr, int surah, int ayah,
+                            int word_idx_0based, char* out_utf8, size_t out_cap) {
+    if (!out_utf8 || out_cap == 0) return false;
+    out_utf8[0] = '\0';
+    int idx = find_ayah_idx(tr, surah, ayah);
+    if (idx < 0 || word_idx_0based < 0) return false;
+    const AyahMeta* am = &tr->ayahs[idx];
+    if (word_idx_0based >= (int)am->word_count) return false;
+    const WordMeta* wm = &tr->words[am->word_offset + (uint32_t)word_idx_0based];
+    size_t copy_len = wm->utf8_len;
+    if (copy_len >= out_cap) copy_len = out_cap - 1;
+    memcpy(out_utf8, tr->utf8_text + am->utf8_offset + wm->utf8_rel_offset, copy_len);
+    out_utf8[copy_len] = '\0';
+    return true;
+}
+
 /* Semi-global alignment: free start/end in `ref`, full `query[0..qlen-1]` aligned.
  * Writes best score and ending position in `ref` (1-based length consumed). */
 static int align_semi_global(const uint8_t* query, int qlen,

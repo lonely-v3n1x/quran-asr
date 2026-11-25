@@ -16,7 +16,13 @@
 /tests/test_fbank
 /tests/test_unit
 /tests/test_tracker
+/tests/test_tutor
 /tests/exploratory/*.o
+
+# --- Web staged assets & compiled WASM (rebuild with make wasm && make web) -
+/web/assets/
+/web/vendor/
+/web/wasm/*.wasm
 
 # --- Qur'an corpus & benchmark audio (fetched via scripts/) -------------
 /data/

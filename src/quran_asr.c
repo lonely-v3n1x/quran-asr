@@ -133,6 +133,8 @@ struct QuranAsr {
     QuranAsrPartialCb partial_cb;
     QuranAsrFinalCb final_cb;
     void* user_data;
+    QuranAsrLogProbCb logprob_cb;
+    void* logprob_user_data;
 
     /* Timing stats */
     double last_fbank_ms;
@@ -610,6 +612,10 @@ static bool run_step_inference_and_decode(QuranAsr* asr) {
     }
 
     dump_lp_step(asr, lp_data, T_out, vocab_size);
+    if (asr->logprob_cb) {
+        asr->logprob_cb(lp_data, T_out, vocab_size, asr->inference_step,
+                        asr->logprob_user_data);
+    }
 
     /* Zero-copy cache handoff: transfer ownership of new_* OrtValues directly
      * into run_input_vals[1..] and release previous step's OrtValues. */
@@ -901,6 +907,13 @@ void quran_asr_set_final_cb(QuranAsr* asr, QuranAsrFinalCb cb, void* user_data) 
     if (asr) {
         asr->final_cb = cb;
         asr->user_data = user_data;
+    }
+}
+
+void quran_asr_set_logprob_cb(QuranAsr* asr, QuranAsrLogProbCb cb, void* user_data) {
+    if (asr) {
+        asr->logprob_cb = cb;
+        asr->logprob_user_data = user_data;
     }
 }
 

@@ -68,6 +68,10 @@ const uint8_t* quran_tracker_ayah_skel(const QuranTracker* tr, int surah, int ay
                                        size_t* out_len);
 const char* quran_tracker_ayah_text(const QuranTracker* tr, int surah, int ayah);
 const char* quran_tracker_surah_name(const QuranTracker* tr, int surah);
+int quran_tracker_surah_ayah_count(const QuranTracker* tr, int surah);
+int quran_tracker_ayah_word_count(const QuranTracker* tr, int surah, int ayah);
+bool quran_tracker_get_word(const QuranTracker* tr, int surah, int ayah,
+                            int word_idx_0based, char* out_utf8, size_t out_cap);
 
 #ifdef __cplusplus
 }

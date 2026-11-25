@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Quran ASR — Offline Verse Tracker &amp; Reciter Tutor</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <h1>Quran ASR</h1>
+        <p class="subtitle">100% Offline WASM Engine &bull; 6,236 Āyāt Shazam &amp; Tajwīd Tutor</p>
+      </div>
+      <div class="status-pills">
+        <span id="offline-badge" class="badge badge-neutral">Checking cache&hellip;</span>
+        <span id="isolation-badge" class="badge badge-neutral">WASM</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1" class="container">
+    <div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+    <div id="alert-announcer" class="visually-hidden" role="alert"></div>
+
+    <section class="card setup-card" aria-labelledby="setup-heading">
+      <div class="setup-row">
+        <h2 id="setup-heading">Offline Engine Assets</h2>
+        <div class="setup-actions">
+          <button type="button" id="btn-load-assets" class="btn btn-primary">Load Offline Assets</button>
+          <label for="model-file-input" class="btn btn-secondary file-label">
+            Import Local .onnx
+            <input id="model-file-input" type="file" accept=".onnx" class="visually-hidden">
+          </label>
+        </div>
+      </div>
+      <div class="progress-row">
+        <label for="load-progress" id="load-status">Click "Load Offline Assets" (cached in IndexedDB after first load).</label>
+        <progress id="load-progress" max="100" value="0"></progress>
+      </div>
+    </section>
+
+    <section class="card controls-card" aria-labelledby="controls-heading">
+      <h2 id="controls-heading" class="visually-hidden">Capture and Mode Controls</h2>
+
+      <nav aria-label="Mode" class="mode-tabs" role="tablist">
+        <button type="button" role="tab" id="tab-tracker" aria-selected="true" aria-controls="panel-tracker" class="tab-btn active">
+          Shazam Verse Tracker
+        </button>
+        <button type="button" role="tab" id="tab-tutor" aria-selected="false" aria-controls="panel-tutor" class="tab-btn">
+          Reciter Tutor &amp; Tajwīd
+        </button>
+      </nav>
+
+      <div class="audio-controls">
+        <button type="button" id="btn-mic" class="btn btn-primary" disabled>Start Microphone</button>
+        <label for="audio-file-input" class="btn btn-secondary file-label" aria-disabled="true" id="lbl-audio-file">
+          Transcribe Audio File
+          <input id="audio-file-input" type="file" accept="audio/*" class="visually-hidden" disabled>
+        </label>
+        <button type="button" id="btn-reset" class="btn btn-ghost" disabled>Reset</button>
+        <span id="perf-readout" class="muted-meta">Ready</span>
+      </div>
+    </section>
+
+    <section id="panel-tracker" role="tabpanel" aria-labelledby="tab-tracker" class="card">
+      <div class="panel-header">
+        <h2>Live Verse Match</h2>
+        <span id="track-state-badge" class="badge badge-neutral">SEARCHING</span>
+      </div>
+      <div class="track-meta">
+        <strong id="track-ref">—</strong>
+        <span id="track-scores" class="muted-meta">Speak or load an audio clip to lock onto any āyah.</span>
+      </div>
+      <p id="track-ayah-text" class="arabic-display" lang="ar" dir="rtl" aria-label="Matched Qur'an verse"></p>
+      <p id="track-alt" class="muted-meta"></p>
+    </section>
+
+    <section id="panel-tutor" role="tabpanel" aria-labelledby="tab-tutor" class="card" hidden>
+      <div class="tutor-toolbar">
+        <div class="field-group">
+          <label for="select-surah">Sūrah</label>
+          <select id="select-surah" disabled></select>
+        </div>
+        <div class="field-group">
+          <label for="input-ayah-start">From Āyah</label>
+          <input id="input-ayah-start" type="number" min="1" max="286" value="1">
+        </div>
+        <div class="field-group">
+          <label for="input-ayah-end">To Āyah</label>
+          <input id="input-ayah-end" type="number" min="1" max="286" value="7">
+        </div>
+        <div class="field-group checkbox-group">
+          <input id="chk-auto-follow" type="checkbox" checked>
+          <label for="chk-auto-follow">Auto-follow Shazam lock</label>
+        </div>
+      </div>
+
+      <div class="tajwid-bar" aria-label="Tajwīd Telemetry">
+        <div class="metric-box">
+          <span class="metric-label">Word Accuracy</span>
+          <strong id="tutor-acc">—</strong>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Madd Max Counts</span>
+          <strong id="tutor-madd">0</strong>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Ghunnah</span>
+          <strong id="tutor-ghunnah">0 / 0</strong>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Qalqalah</span>
+          <strong id="tutor-qalqalah">0 / 0</strong>
+        </div>
+      </div>
+
+      <div id="tutor-warnings" class="warning-banner" hidden></div>
+      <div id="tutor-hint" class="hint-banner" hidden>
+        <span>Next words:</span>
+        <strong id="tutor-hint-text" lang="ar" dir="rtl"></strong>
+      </div>
+
+      <div id="tutor-words" class="word-pills" lang="ar" dir="rtl" aria-label="Word-by-word recitation feedback"></div>
+    </section>
+
+    <section class="card" aria-labelledby="transcript-heading">
+      <div class="panel-header">
+        <h2 id="transcript-heading">Raw Acoustic Transcript (251-Token Grapheme + Ḥarakāt)</h2>
+        <span id="step-counter" class="muted-meta">0 steps</span>
+      </div>
+      <p id="raw-transcript" class="arabic-transcript" lang="ar" dir="rtl">Waiting for audio&hellip;</p>
+    </section>
+  </main>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

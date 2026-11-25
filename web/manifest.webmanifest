@@ -1,0 +1,8 @@
+{
+  "name": "Quran ASR — Offline Verse Tracker & Tutor",
+  "short_name": "Quran ASR",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f1411",
+  "theme_color": "#0f6b47"
+}
