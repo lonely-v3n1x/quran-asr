@@ -8,15 +8,7 @@ cd "$ROOT"
 
 ORT_VERSION="${ORT_VERSION:-1.22.0}"
 
-# --- CUI (UI toolkit; built with Arabic shaping by `make`) ----------------
-if [ ! -d CUI/.git ]; then
-  echo "cloning CUI…"
-  git clone --depth 1 https://github.com/yappologistic/CUI.git CUI
-else
-  echo "CUI present, skipping"
-fi
-
-# --- miniaudio (single-header audio + WAV decoding) ----------------------
+# --- miniaudio (single-header audio capture + WAV decoding) ---------------
 if [ ! -d miniaudio-master ]; then
   echo "cloning miniaudio…"
   git clone --depth 1 https://github.com/mackron/miniaudio.git miniaudio-master
@@ -24,7 +16,7 @@ else
   echo "miniaudio present, skipping"
 fi
 
-# --- ONNX Runtime prebuilt (headers + libonnxruntime.so) -----------------
+# --- ONNX Runtime prebuilt (headers + libonnxruntime.so) ------------------
 if [ ! -f onnxruntime-dist/lib/libonnxruntime.so ]; then
   echo "downloading ONNX Runtime ${ORT_VERSION}…"
   mkdir -p onnxruntime-dist
@@ -41,6 +33,6 @@ fi
 echo
 echo "Deps ready. Next:"
 echo "  ./scripts/fetch_models.sh     # copy/download the ASR model"
-echo "  make                          # build"
-echo "  make test                     # fbank golden (no model needed)"
+echo "  make                          # build libquran_asr.{a,so} + quran_asr CLI"
+echo "  make test                     # unit + fbank golden (no model needed)"
 echo "  make golden                   # transcript gate (needs model)"

@@ -1,82 +1,124 @@
-# Quran ASR — native C engine + CUI app
+# Quran ASR — optimized headless C engine, shared/static libraries, and CLI
 #
 # Build:   make
-# Test:    make test          (fbank golden, needs no model)
-# Gate:    make golden        (token-identical transcript, needs model)
+# Test:    make test          (unit + fbank golden, needs no model or ORT)
+# Gate:    make golden        (token-identical transcript, needs model + ORT)
+# Bench:   make bench         (fbank + CLI latency benchmark)
 # Install: make install PREFIX=/usr/local
-#
-# Third-party trees (CUI, miniaudio, onnxruntime) and the .onnx model are not
-# committed; run scripts/fetch_deps.sh and scripts/fetch_models.sh first.
 
 PROJECT_ROOT := $(patsubst %/,%,$(dir $(realpath $(lastword $(MAKEFILE_LIST)))))
 SRC_DIR      := $(PROJECT_ROOT)/src
 TEST_DIR     := $(PROJECT_ROOT)/tests
 VENV         ?= $(HOME)/quran-asr/.venv
+PYTHON       ?= $(if $(wildcard $(VENV)/bin/python3),$(VENV)/bin/python3,python3)
 
-# ONNX Runtime: headers + shared library. Override for your own install.
-ORT_ROOT ?= $(PROJECT_ROOT)/onnxruntime-dist
-ORT_INC  ?= $(if $(wildcard $(ORT_ROOT)/include),$(ORT_ROOT)/include,$(PROJECT_ROOT)/onnxruntime/include)
-ORT_LIB  ?= $(if $(wildcard $(ORT_ROOT)/lib),$(ORT_ROOT)/lib,$(VENV)/lib/python3.14/site-packages/onnxruntime/capi)
+# ONNX Runtime: headers + shared library. Override ORT_ROOT / ORT_INC / ORT_LIB.
+ORT_ROOT     ?= $(PROJECT_ROOT)/onnxruntime-dist
+ORT_INC      ?= $(if $(wildcard $(ORT_ROOT)/include),$(ORT_ROOT)/include,$(PROJECT_ROOT)/onnxruntime/include)
+ORT_DIST_LIB := $(wildcard $(ORT_ROOT)/lib/libonnxruntime.so*)
+ORT_VENV_LIB := $(wildcard $(VENV)/lib/python*/site-packages/onnxruntime/capi)
+ORT_LIB      ?= $(if $(ORT_DIST_LIB),$(ORT_ROOT)/lib,$(firstword $(ORT_VENV_LIB) /usr/local/lib))
 
-CUI_SRC  := $(PROJECT_ROOT)/CUI
-CUI_INC  := $(CUI_SRC)/include
-CUI_BUILD := $(PROJECT_ROOT)/build/cui_shaping
-MA_INC   := $(PROJECT_ROOT)/miniaudio-master
+MA_INC       := $(PROJECT_ROOT)/miniaudio-master
+ARCH         := $(shell uname -m)
 
-CC      := gcc
-CFLAGS  := -std=c99 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-result \
-           -I$(SRC_DIR) -I$(ORT_INC) -I$(ORT_INC)/onnxruntime/core/session \
-           -I$(CUI_INC) -I$(MA_INC)
-LDFLAGS := -L$(ORT_LIB) -L$(CUI_BUILD) -lonnxruntime -lcui -lm \
-           -Wl,-rpath,$(ORT_LIB) -lX11 -lXext -lXcursor -lXi -lXrandr \
-           -lXinerama -lXfixes -lpthread -ldl -lrt
+CC           := gcc
+CFLAGS       := -std=c99 -O3 -fPIC -Wall -Wextra -Wshadow -Wstrict-prototypes \
+                -Wno-unused-parameter -fno-math-errno -fno-trapping-math \
+                -MMD -MP -I$(SRC_DIR) \
+                -isystem $(ORT_INC) -isystem $(ORT_INC)/onnxruntime/core/session \
+                -isystem $(MA_INC)
+ASFLAGS      := -fPIC
+LDFLAGS_LIB  := -L$(ORT_LIB) -lonnxruntime -lm -lpthread -Wl,-rpath,$(ORT_LIB)
+LDFLAGS_CLI  := -L$(PROJECT_ROOT) -lquran_asr -L$(ORT_LIB) -lonnxruntime \
+                -lm -lpthread -ldl -Wl,-rpath,$(PROJECT_ROOT) -Wl,-rpath,$(ORT_LIB)
 
-TARGET := $(PROJECT_ROOT)/quran_asr
-SRCS   := $(SRC_DIR)/main.c $(SRC_DIR)/quran_asr.c $(SRC_DIR)/fbank.c $(SRC_DIR)/wav_io.c
-OBJS   := $(SRCS:.c=.o)
+LIB_C_SRCS   := $(SRC_DIR)/quran_asr.c $(SRC_DIR)/ctc.c $(SRC_DIR)/fbank.c \
+                $(SRC_DIR)/wav_io.c $(SRC_DIR)/quran_tracker.c
+LIB_ASM_SRCS :=
+ifeq ($(ARCH),x86_64)
+CFLAGS       += -DQASR_HAS_AVX2_ASM=1
+LIB_ASM_SRCS += $(SRC_DIR)/fbank_avx2.S
+endif
 
-.PHONY: all clean test golden cui-shaped install
+LIB_OBJS     := $(LIB_C_SRCS:.c=.o) $(LIB_ASM_SRCS:.S=.o)
+CLI_SRCS     := $(SRC_DIR)/main.c
+CLI_OBJS     := $(CLI_SRCS:.c=.o)
+ALL_DEPS     := $(LIB_C_SRCS:.c=.d) $(CLI_SRCS:.c=.d) \
+                $(TEST_DIR)/test_fbank.d $(TEST_DIR)/test_unit.d $(TEST_DIR)/test_tracker.d
 
-all: $(TARGET)
+STATIC_LIB   := $(PROJECT_ROOT)/libquran_asr.a
+SHARED_LIB   := $(PROJECT_ROOT)/libquran_asr.so
+TARGET       := $(PROJECT_ROOT)/quran_asr
 
-# CUI built with Arabic shaping enabled. The prebuilt static lib has shaping
-# off, which draws Arabic as isolated, unjoined letterforms.
-cui-shaped:
-	@if [ ! -f "$(CUI_BUILD)/libcui.a" ]; then \
-		echo "configuring CUI with CUI_TEXT_SHAPING=ON"; \
-		cmake -S "$(CUI_SRC)" -B "$(CUI_BUILD)" -G Ninja \
-			-DCUI_TEXT_SHAPING=ON -DCUI_BUILD_EXAMPLES=OFF \
-			-DCUI_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release >/dev/null; \
-		cmake --build "$(CUI_BUILD)" -j$$(nproc) >/dev/null; \
-	fi
+FBANK_OBJS   := $(SRC_DIR)/fbank.o $(LIB_ASM_SRCS:.S=.o)
+UNIT_OBJS    := $(SRC_DIR)/ctc.o $(SRC_DIR)/fbank.o $(LIB_ASM_SRCS:.S=.o)
+TRACKER_OBJS := $(SRC_DIR)/quran_tracker.o
 
-$(TARGET): cui-shaped $(OBJS)
-	$(CC) -o $@ $(OBJS) $(LDFLAGS)
+.PHONY: all clean test golden bench index bench-tracker install
 
-%.o: %.c
+all: $(STATIC_LIB) $(SHARED_LIB) $(TARGET)
+
+$(STATIC_LIB): $(LIB_OBJS)
+	ar rcs $@ $^
+
+$(SHARED_LIB): $(LIB_OBJS)
+	$(CC) -shared -o $@ $^ $(LDFLAGS_LIB)
+
+$(TARGET): $(CLI_OBJS) $(SHARED_LIB)
+	$(CC) -o $@ $(CLI_OBJS) $(LDFLAGS_CLI)
+
+$(SRC_DIR)/%.o: $(SRC_DIR)/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-# --- tests -------------------------------------------------------------
-# Fbank golden: C vs the committed torchaudio reference. No model required.
-$(TEST_DIR)/test_fbank: $(TEST_DIR)/test_fbank.c $(SRC_DIR)/fbank.c $(SRC_DIR)/fbank.h
-	$(CC) -O2 -I$(SRC_DIR) -o $@ $(TEST_DIR)/test_fbank.c $(SRC_DIR)/fbank.c -lm
+$(SRC_DIR)/%.o: $(SRC_DIR)/%.S
+	$(CC) $(ASFLAGS) -c -o $@ $<
 
-test: $(TEST_DIR)/test_fbank
+# --- tests (no ONNX Runtime or model required) -------------------------
+$(TEST_DIR)/test_fbank: $(TEST_DIR)/test_fbank.c $(FBANK_OBJS)
+	$(CC) $(CFLAGS) -o $@ $(TEST_DIR)/test_fbank.c $(FBANK_OBJS) -lm
+
+$(TEST_DIR)/test_unit: $(TEST_DIR)/test_unit.c $(UNIT_OBJS)
+	$(CC) $(CFLAGS) -o $@ $(TEST_DIR)/test_unit.c $(UNIT_OBJS) -lm
+
+$(TEST_DIR)/test_tracker: $(TEST_DIR)/test_tracker.c $(TRACKER_OBJS)
+	$(CC) $(CFLAGS) -o $@ $(TEST_DIR)/test_tracker.c $(TRACKER_OBJS) -lm
+
+test: $(TEST_DIR)/test_unit $(TEST_DIR)/test_fbank $(TEST_DIR)/test_tracker
+	cd $(TEST_DIR) && ./test_unit
+	cd $(TEST_DIR) && ./test_tracker $(if $(wildcard $(PROJECT_ROOT)/data/quran_index.bin),../data/quran_index.bin,)
 	cd $(TEST_DIR) && ./test_fbank data/test_audio.raw
-	cd $(TEST_DIR) && $(VENV)/bin/python3 ../tools/compare_fbank.py \
+	cd $(TEST_DIR) && $(PYTHON) ../tools/compare_fbank.py \
 		--c fbank_c.txt --ref golden/fbank_py.txt --tol 1e-2
 
 # Token gate: byte-identical transcript on the 8 s Al-Fātiḥah clip.
 golden: $(TARGET)
 	cd $(PROJECT_ROOT) && ./scripts/golden_test.sh
 
-clean:
-	rm -f $(OBJS) $(TARGET) $(TEST_DIR)/test_fbank $(TEST_DIR)/fbank_c.txt
+index:
+	cd $(PROJECT_ROOT) && $(PYTHON) tools/build_quran_index.py
 
-# --- install -----------------------------------------------------------
-PREFIX  ?= /usr/local
-install: $(TARGET)
-	install -d $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin
-	install -m 644 $(SRC_DIR)/quran_asr.h $(SRC_DIR)/fbank.h $(DESTDIR)$(PREFIX)/include/
+bench-tracker: $(TARGET)
+	cd $(PROJECT_ROOT) && $(PYTHON) tools/bench_tracker.py
+
+bench: $(TEST_DIR)/test_fbank $(TARGET)
+	cd $(TEST_DIR) && ./test_fbank data/test_audio.raw
+	cd $(PROJECT_ROOT) && ./quran_asr --file tests/data/fatiha8s.raw --bench
+
+clean:
+	rm -f $(LIB_OBJS) $(CLI_OBJS) $(ALL_DEPS) \
+		$(STATIC_LIB) $(SHARED_LIB) $(TARGET) \
+		$(TEST_DIR)/test_fbank $(TEST_DIR)/test_unit $(TEST_DIR)/test_tracker \
+		$(TEST_DIR)/fbank_c.txt
+	rm -rf $(PROJECT_ROOT)/build/cui_shaping
+
+PREFIX ?= /usr/local
+install: $(STATIC_LIB) $(SHARED_LIB) $(TARGET)
+	install -d $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/bin
+	install -m 644 $(SRC_DIR)/quran_asr.h $(SRC_DIR)/fbank.h $(SRC_DIR)/wav_io.h $(SRC_DIR)/quran_tracker.h $(DESTDIR)$(PREFIX)/include/
+	install -m 644 $(STATIC_LIB) $(DESTDIR)$(PREFIX)/lib/
+	install -m 755 $(SHARED_LIB) $(DESTDIR)$(PREFIX)/lib/
 	install -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/
 	@echo "Installed to $(DESTDIR)$(PREFIX)"
+
+-include $(ALL_DEPS)

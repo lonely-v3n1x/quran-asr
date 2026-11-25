@@ -1,95 +1,69 @@
-# Quran ASR — reusable C module
+# Quran ASR — reusable C library
 
 Streaming CTC decoder for Arabic Qur'an recitation, powered by ONNX Runtime.
-This is the reusable library (`quran_asr.c` / `quran_asr.h`); `main.c` is the
-demo app that uses it.
+The library compiles to `libquran_asr.a` and `libquran_asr.so`; `main.c` is the
+headless CLI frontend (`--file`, `--wav`, `--mic`).
 
-## Layout
-
-```
-quran-asr/
-├── src/
-│   ├── quran_asr.h     # public API
-│   ├── quran_asr.c     # engine: ONNX session, streaming cache, CTC decode
-│   ├── fbank.h/.c      # Kaldi fbank (80-bin, 25ms/10ms, povey, snip_edges=False)
-│   ├── wav_io.h/.c     # WAV reader
-│   └── main.c          # CUI demo app (not part of the library)
-├── models/             # put the .onnx + tokens.txt here
-├── tests/              # golden fixtures + harnesses
-├── quran_asr           # built binary (GUI + headless)
-└── docs/README_MODULE.md  # this file
-```
-
-## Public API (`quran_asr.h`)
+## Public API (`quran_asr.h`, v0.2.0)
 
 ```c
 #include "quran_asr.h"
 
-/* One-time setup. model_path / tokens_path are strdup'd internally, so the
- * caller may free them afterwards. NULL is returned and the error is in
- * quran_asr_last_error(). */
 QuranAsr* quran_asr_init(const char* model_path, const char* tokens_path);
-void        quran_asr_free(QuranAsr* asr);
+QuranAsr* quran_asr_init_ex(const QuranAsrConfig* cfg);
+void      quran_asr_free(QuranAsr* asr);
 
-/* Feed audio in any chunk size; the engine buffers internally and runs an
- * inference step every 10 000 samples (61 fbank frames, 48-frame advance).
- * Returns true when a step completed. */
+/* Feed 16 kHz mono float32 in any chunk size; runs all completed steps. */
 bool quran_asr_process(QuranAsr* asr, const float* samples, int count);
 
-/* Callbacks. partial_cb fires after every step with the running transcript;
- * final_cb is reserved for end-of-stream flushing. */
+/* Flush trailing partial audio (< 10 000 samples) at end-of-stream and fire final_cb. */
+bool quran_asr_flush(QuranAsr* asr);
+
 void quran_asr_set_partial_cb(QuranAsr* asr, QuranAsrPartialCb cb, void* user_data);
 void quran_asr_set_final_cb(QuranAsr* asr, QuranAsrFinalCb cb, void* user_data);
 
-/* State. */
-void quran_asr_reset(QuranAsr* asr);
-const char* quran_asr_get_transcript(QuranAsr* asr);
-int quran_asr_get_step_count(QuranAsr* asr);
-int quran_asr_get_audio_len(QuranAsr* asr);
+void        quran_asr_reset(QuranAsr* asr);
+const char* quran_asr_get_transcript(const QuranAsr* asr);
+int         quran_asr_get_step_count(const QuranAsr* asr);
+int         quran_asr_get_audio_len(const QuranAsr* asr);
+int64_t     quran_asr_get_total_samples(const QuranAsr* asr);
+double      quran_asr_get_last_fbank_ms(const QuranAsr* asr);
+double      quran_asr_get_last_inference_ms(const QuranAsr* asr);
 
-/* Diagnostics. */
-const char* quran_asr_last_error(QuranAsr* asr);
+/* Pass NULL to read the last initialization failure message. */
+const char* quran_asr_last_error(const QuranAsr* asr);
 const char* quran_asr_version(void);
 ```
 
-## Path resolution
+## Engine & DSP architecture
 
-The binary resolves model/token paths in this order:
+- **Filterbank (`fbank.c` + `fbank_avx2.S`)**:
+  - 512-point real FFT computed via a 256-point double-precision complex FFT +
+    real-FFT unpack (`2×` less FFT work).
+  - Precomputed twiddles, Povey window, bit-reversal permutation, and sparse
+    4-aligned mel filterbank weights (~24 KB total state).
+  - Runtime CPUID dispatch selects x86-64 AVX2/FMA assembly (`fbank_fft256_avx2`,
+    `fbank_mel_dot_avx2`, `qasr_argmax_f32_avx2`) with an identical C99 fallback.
+- **Inference (`quran_asr.c`)**:
+  - Zero per-step heap allocations in the inference loop: pre-wired input/output
+    names, persistent `x` tensor, zero-copy arena `OrtValue` cache handoff, and
+    direct decoding from `output_values[0]`.
+  - Bounded sliding-window audio compaction (`O(1)` memory for long streams) and
+    dynamically growing UTF-8 transcript buffer.
+- **CTC decoding (`ctc.c`)**:
+  - Standard CTC greedy collapse with `BLANK_ID` repeat-state reset and
+    mean top-1 `exp(log_prob)` confidence.
 
-1. `--model` / `--tokens` CLI flags
-2. `QURAN_ASR_MODEL` / `QURAN_ASR_TOKENS` environment variables
-3. compiled default `models/zipformer_p_arabic_v3.1.int8.onnx`
-4. `/home/ysre/Downloads/` fallback
-
-So `./quran_asr` works from any working directory as long as the model is in
-`models/`.
-
-## Headless validation (QASR_DUMP_* hooks)
-
-The dump hooks are the cross-validation harness against `decode_ref.py`:
-
-```bash
-# from the repository root
-QASR_DUMP_LP=/tmp/lp_c.txt QASR_DUMP_FBANK=/tmp/fb_c.txt \
-    QASR_DUMP_CACHE=/tmp/cache_c.txt \
-    ./quran_asr --file tests/data/fatiha8s.raw
-python3 tools/compare_c_py.py --ref /tmp/ref --c-lp /tmp/lp_c.txt --c-fbank /tmp/fb_c.txt
-```
-
-Gate on **tokens** (layer 3), not log-prob numeric equality: the model is
-int8-quantized and ONNX Runtime's reduction order is not bit-reproducible
-across processes or thread counts (see `VALIDATION.md` §4.2).
-
-## Build
+## Build & validation
 
 ```bash
-# from the repository root
-make                       # links against ORT_LIB
-make test                  # fbank golden
-make golden                # transcript golden (needs model)
+make                       # builds libquran_asr.a, libquran_asr.so, quran_asr
+make test                  # unit tests + fbank golden (no model/ORT needed)
+make golden                # 8 s Al-Fātiḥah transcript gate (needs model + ORT)
+make bench                 # fbank + CLI timing benchmark
 make PREFIX=/usr/local install
 ```
 
 `ORT_LIB` / `ORT_INC` default to `onnxruntime-dist` (fetched by
-`scripts/fetch_deps.sh`) or the local virtualenv; override either to point at
-a different ONNX Runtime install.
+`scripts/fetch_deps.sh`) or a local virtualenv; override either to point at
+another ONNX Runtime install.

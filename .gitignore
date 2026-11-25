@@ -9,11 +9,18 @@
 # --- Build outputs ------------------------------------------------------
 /build/
 *.o
+*.d
 *.a
 *.so*
 /quran_asr
 /tests/test_fbank
+/tests/test_unit
+/tests/test_tracker
 /tests/exploratory/*.o
+
+# --- Qur'an corpus & benchmark audio (fetched via scripts/) -------------
+/data/
+/tests/benchmark/audio/
 
 # --- Models (large binaries; tokens.txt is committed) -------------------
 /models/*.onnx

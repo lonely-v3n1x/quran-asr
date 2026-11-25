@@ -1,254 +1,354 @@
 /*
- * Kaldi-style filterbank: C implementation.
+ * Kaldi-style filterbank: optimized C99 + runtime-dispatched AVX2/FMA implementation.
  * Matches torchaudio.compliance.kaldi.fbank with:
  *   num_mel_bins=80, frame_length=25.0, frame_shift=10.0,
  *   sample_frequency=16000, dither=0.0, snip_edges=False, window_type="povey"
  *
- * Includes preemphasis (0.97), remove_dc_offset (True), raw_energy (True),
- * use_power (True), use_log_fbank (True), use_energy (False).
- *
- * The mel filterbank and povey window are precomputed in fbank_tables.inc.
- * Uses in-place iterative radix-2 FFT (512-point) for the power spectrum.
+ * Uses a 256-point double-precision complex FFT to compute the 512-point real FFT
+ * (2x less FFT work), precomputed twiddles & bit-reversal, fast interior-frame
+ * reads, and a sparse SIMD-aligned mel filterbank table.
  */
 
 #include "fbank.h"
 #include "fbank_tables.inc"
+#include <assert.h>
 #include <math.h>
-#include <string.h>
 #include <stdlib.h>
+#include <string.h>
 
+#ifndef M_PI
 #define M_PI 3.14159265358979323846
-#define EPSILON 1.1920929e-7f  /* float32 epsilon */
+#endif
 
-void fbank_init(Fbank* fb) {
-    if (fb->initialized) return;
-    memcpy(fb->window, FBANK_POVEY_WINDOW, sizeof(fb->window));
-    memcpy(fb->mel_filters, FBANK_MEL_FILTERS, sizeof(fb->mel_filters));
+#define EPSILON 1.1920929e-7 /* float32 epsilon */
+
+#if defined(__x86_64__) && defined(QASR_HAS_AVX2_ASM)
+extern void fbank_fft256_avx2(double* re, double* im,
+                              const double* tw_re, const double* tw_im);
+extern void fbank_mel_dot_avx2(const double* power, const double* mel_weights,
+                               const uint16_t* mel_start, const uint16_t* mel_len4,
+                               const uint16_t* mel_woff, double* out_energies);
+extern int qasr_argmax_f32_avx2(const float* data, int n);
+#endif
+
+static bool detect_avx2_fma(void) {
+#if defined(__x86_64__) && defined(QASR_HAS_AVX2_ASM)
+#if defined(__GNUC__) && !defined(__clang__)
+    __builtin_cpu_init();
+#endif
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#else
+    return false;
+#endif
+}
+
+void fbank_init_ex(Fbank* fb, bool allow_simd) {
+    if (!fb) return;
+    memset(fb, 0, sizeof(*fb));
+
+    /* Preconvert Povey window to double for zero-conversion inner loops. */
+    for (int i = 0; i < FBANK_FRAME_LEN; i++) {
+        fb->window[i] = (double)FBANK_POVEY_WINDOW[i];
+    }
+
+    /* 8-bit bit-reversal table for 256-point complex FFT. */
+    for (int i = 0; i < FBANK_HALF_FFT; i++) {
+        uint8_t r = 0;
+        int x = i;
+        for (int b = 0; b < 8; b++) {
+            r = (uint8_t)((r << 1) | (x & 1));
+            x >>= 1;
+        }
+        fb->bitrev256[i] = r;
+    }
+
+    /* Stage twiddles for 256-pt radix-2 FFT: stage `half` lives at [half .. 2*half-1]. */
+    for (int half = 1; half < FBANK_HALF_FFT; half <<= 1) {
+        double ang_step = -M_PI / (double)half;
+        for (int j = 0; j < half; j++) {
+            double ang = ang_step * (double)j;
+            fb->tw256_re[half + j] = cos(ang);
+            fb->tw256_im[half + j] = sin(ang);
+        }
+    }
+
+    /* Real-FFT 512->256 unpack twiddles for k = 0..127. */
+    for (int k = 0; k < FBANK_HALF_FFT / 2; k++) {
+        double ang = -2.0 * M_PI * (double)k / (double)FBANK_FFT_SIZE;
+        fb->rfft_re[k] = cos(ang);
+        fb->rfft_im[k] = sin(ang);
+    }
+
+    /* Pack sparse mel filterbank rows into 4-wide aligned segments. */
+    uint16_t woff = 0;
+    for (int mb = 0; mb < FBANK_NUM_BINS; mb++) {
+        int first = -1, last = -1;
+        for (int k = 0; k < FBANK_FFT_BINS; k++) {
+            if (FBANK_MEL_FILTERS[mb][k] != 0.0f) {
+                if (first < 0) first = k;
+                last = k;
+            }
+        }
+        if (first < 0) {
+            fb->mel_start[mb] = 0;
+            fb->mel_len4[mb] = 4;
+            fb->mel_woff[mb] = woff;
+            woff += 4;
+            continue;
+        }
+        int span = last - first + 1;
+        int len4 = (span + 3) & ~3;
+        assert((size_t)woff + (size_t)len4 <= FBANK_MEL_WEIGHT_CAP);
+
+        fb->mel_start[mb] = (uint16_t)first;
+        fb->mel_len4[mb] = (uint16_t)len4;
+        fb->mel_woff[mb] = woff;
+
+        for (int k = 0; k < span; k++) {
+            fb->mel_weights[woff + k] = (double)FBANK_MEL_FILTERS[mb][first + k];
+        }
+        /* Trailing padding elements are already 0.0 from memset. */
+        woff = (uint16_t)(woff + len4);
+    }
+
+    fb->use_avx2 = allow_simd && detect_avx2_fma();
     fb->initialized = true;
 }
 
-/* Pre-emphasis: y[n] = x[n] - coeff * x[n-1], with x[-1] = x[0] */
-static void preemphasis(float* x, int n, float coeff) {
-    for (int i = n - 1; i > 0; i--) {
-        x[i] -= coeff * x[i - 1];
-    }
-    x[0] -= coeff * x[0];
+void fbank_init(Fbank* fb) {
+    if (!fb || fb->initialized) return;
+    fbank_init_ex(fb, true);
 }
 
-/* In-place iterative radix-2 FFT, n = 2^k.
- * re/im: arrays of length n.
- */
-static void fft_radix2(float* re, float* im, int n) {
-    /* Bit-reversal permutation */
-    for (int i = 1, j = 0; i < n; i++) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            float tr = re[i]; re[i] = re[j]; re[j] = tr;
-            float ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-    }
-
-    /* Butterfly stages */
-    for (int len = 2; len <= n; len <<= 1) {
-        float ang = -2.0f * M_PI / (float)len;
-        float wlen_re = cosf(ang), wlen_im = sinf(ang);
-        int half = len >> 1;
-        for (int i = 0; i < n; i += len) {
-            float w_re = 1.0f, w_im = 0.0f;
-            for (int j = 0; j < half; j++) {
-                int a = i + j;
-                int b = i + j + half;
-                float u_re = re[a], u_im = im[a];
-                float v_re = re[b] * w_re - im[b] * w_im;
-                float v_im = re[b] * w_im + im[b] * w_re;
-                re[a] = u_re + v_re; im[a] = u_im + v_im;
-                re[b] = u_re - v_re; im[b] = u_im - v_im;
-                /* w *= wlen */
-                float nw_re = w_re * wlen_re - w_im * wlen_im;
-                float nw_im = w_re * wlen_im + w_im * wlen_re;
-                w_re = nw_re; w_im = nw_im;
-            }
-        }
-    }
-}
-
-/* Resolve a (possibly out-of-range) sample index with torchaudio snip_edges=False
- * reflection padding:
- *   padded = [s[119..0], s[0..n-1], s[n-1..0]]
- * so absolute index -1-(-120)=119 maps to s[119], matching pad_left[i]=s[119-i]. */
+/* Safe reflection indexing for arbitrary buffer length n >= 1. */
 static inline float reflect_sample(const float* s, int n, int idx) {
-    if (idx < 0)      return s[-1 - idx];
-    if (idx >= n)     return s[2 * n - 1 - idx];
+    if (n <= 1) return s[0];
+    while (idx < 0 || idx >= n) {
+        if (idx < 0) {
+            idx = -1 - idx;
+        } else {
+            idx = 2 * n - 1 - idx;
+        }
+    }
     return s[idx];
 }
 
-/* Double-precision radix-2 FFT. torchaudio's CPU rfft (pocketfft) accumulates
- * in float32 but with a different algorithm/ordering, so a float32 radix-2 here
- * leaves ~1e-3 relative error on the smallest mel bins -- which the int8 model
- * then amplifies to ~0.4 in log-prob space. Accumulating in double makes this
- * side effectively exact, leaving only torch's own rounding (~1e-7). */
-static void fft_radix2_d(double* re, double* im, int n) {
-    for (int i = 1, j = 0; i < n; i++) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            double tr = re[i]; re[i] = re[j]; re[j] = tr;
-            double ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-    }
-    for (int len = 2; len <= n; len <<= 1) {
-        double ang = -2.0 * 3.14159265358979323846 / (double)len;
-        double wlen_re = cos(ang), wlen_im = sin(ang);
-        int half = len >> 1;
-        for (int i = 0; i < n; i += len) {
-            double w_re = 1.0, w_im = 0.0;
+/* Portable C99 fallback for 256-pt complex radix-2 FFT. */
+static void fft256_c99(double* re, double* im,
+                       const double* tw_re, const double* tw_im) {
+    for (int half = 1; half < FBANK_HALF_FFT; half <<= 1) {
+        int len = half << 1;
+        const double* tr = tw_re + half;
+        const double* ti = tw_im + half;
+        for (int i = 0; i < FBANK_HALF_FFT; i += len) {
             for (int j = 0; j < half; j++) {
-                int a = i + j, b = i + j + half;
-                double u_re = re[a], u_im = im[a];
-                double v_re = re[b] * w_re - im[b] * w_im;
-                double v_im = re[b] * w_im + im[b] * w_re;
-                re[a] = u_re + v_re; im[a] = u_im + v_im;
-                re[b] = u_re - v_re; im[b] = u_im - v_im;
-                double nw_re = w_re * wlen_re - w_im * wlen_im;
-                double nw_im = w_re * wlen_im + w_im * wlen_re;
-                w_re = nw_re; w_im = nw_im;
+                int a = i + j;
+                int b = a + half;
+                double wr = tr[j], wi = ti[j];
+                double br = re[b], bi = im[b];
+                double vr = br * wr - bi * wi;
+                double vi = br * wi + bi * wr;
+                double ur = re[a], ui = im[a];
+                re[a] = ur + vr;
+                im[a] = ui + vi;
+                re[b] = ur - vr;
+                im[b] = ui - vi;
             }
         }
     }
 }
 
-/* Compute one frame's 80 log-mel energies from absolute sample `start`. */
-static void fbank_frame_at(Fbank* fb, const float* samples, int sample_count,
-                           int start, float* out_mel) {
-    double re[FBANK_FFT_SIZE], im[FBANK_FFT_SIZE];
-    double power[FBANK_FFT_BINS];
-    double buf[FBANK_FRAME_LEN];
+/* Portable C99 fallback for sparse mel dot product. */
+static void mel_dot_c99(const Fbank* fb, const double* power, double* out_energies) {
+    for (int mb = 0; mb < FBANK_NUM_BINS; mb++) {
+        const double* p = power + fb->mel_start[mb];
+        const double* w = fb->mel_weights + fb->mel_woff[mb];
+        int len4 = fb->mel_len4[mb];
+        double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        for (int k = 0; k < len4; k += 4) {
+            s0 += p[k]     * w[k];
+            s1 += p[k + 1] * w[k + 1];
+            s2 += p[k + 2] * w[k + 2];
+            s3 += p[k + 3] * w[k + 3];
+        }
+        out_energies[mb] = (s0 + s1) + (s2 + s3);
+    }
+}
 
-    /* remove_dc_offset over the 400-sample frame, then preemphasis, then window.
-     * torchaudio order: remove_dc_offset -> preemphasis -> window -> FFT -> |.|^2 */
+/* Compute one frame's 80 log-mel energies from buffer-local sample `start`. */
+static void fbank_frame_at(const Fbank* fb, const float* samples, int sample_count,
+                           int start, bool reflect_left, bool reflect_right,
+                           float* out_mel) {
+    double buf[FBANK_FRAME_LEN];
+    QASR_ALIGN32 double re[FBANK_HALF_FFT];
+    QASR_ALIGN32 double im[FBANK_HALF_FFT];
+    QASR_ALIGN32 double power[FBANK_FFT_BINS + 4];
+    QASR_ALIGN32 double energies[FBANK_NUM_BINS];
+
+    /* 1. Gather 400 samples (fast direct copy when interior) + DC mean. */
     double mean = 0.0;
-    for (int i = 0; i < FBANK_FRAME_LEN; i++) {
-        buf[i] = (double)reflect_sample(samples, sample_count, start + i);
-        mean += buf[i];
+    if (start >= 0 && start + FBANK_FRAME_LEN <= sample_count) {
+        const float* src = samples + start;
+        for (int i = 0; i < FBANK_FRAME_LEN; i++) {
+            double v = (double)src[i];
+            buf[i] = v;
+            mean += v;
+        }
+    } else {
+        for (int i = 0; i < FBANK_FRAME_LEN; i++) {
+            int idx = start + i;
+            float s;
+            if (idx >= 0 && idx < sample_count) {
+                s = samples[idx];
+            } else if ((idx < 0 && reflect_left) || (idx >= sample_count && reflect_right)) {
+                s = reflect_sample(samples, sample_count, idx);
+            } else {
+                /* Fallback clamp if caller lacked history/tail */
+                s = (idx < 0) ? samples[0] : samples[sample_count - 1];
+            }
+            double v = (double)s;
+            buf[i] = v;
+            mean += v;
+        }
     }
     mean /= (double)FBANK_FRAME_LEN;
-    for (int i = 0; i < FBANK_FRAME_LEN; i++) buf[i] -= mean;
 
-    /* preemphasis 0.97 with x[-1] = x[0] (mirrors the original preemphasis()) */
-    for (int i = FBANK_FRAME_LEN - 1; i > 0; i--) {
-        buf[i] -= 0.97 * buf[i - 1];
+    /* 2. Remove DC offset, preemphasis (0.97), Povey window, and pack directly
+     *    into bit-reversed 256-pt complex FFT arrays: z[k] = x[2k] + i*x[2k+1].
+     *    Samples 400..511 are zero-padded. */
+    double prev = buf[0] - mean;
+    double x0 = (prev - 0.97 * prev) * fb->window[0];
+    double x1 = ((buf[1] - mean) - 0.97 * prev) * fb->window[1];
+    prev = buf[1] - mean;
+
+    re[fb->bitrev256[0]] = x0;
+    im[fb->bitrev256[0]] = x1;
+
+    for (int k = 1; k < FBANK_FRAME_LEN / 2; k++) {
+        double c0 = buf[2 * k] - mean;
+        double y0 = (c0 - 0.97 * prev) * fb->window[2 * k];
+        double c1 = buf[2 * k + 1] - mean;
+        double y1 = (c1 - 0.97 * c0) * fb->window[2 * k + 1];
+        prev = c1;
+        uint8_t br = fb->bitrev256[k];
+        re[br] = y0;
+        im[br] = y1;
     }
-    buf[0] -= 0.97 * buf[0];
+    for (int k = FBANK_FRAME_LEN / 2; k < FBANK_HALF_FFT; k++) {
+        uint8_t br = fb->bitrev256[k];
+        re[br] = 0.0;
+        im[br] = 0.0;
+    }
 
-    for (int i = 0; i < FBANK_FRAME_LEN; i++) buf[i] *= (double)fb->window[i];
+    /* 3. 256-pt complex FFT. */
+#if defined(__x86_64__) && defined(QASR_HAS_AVX2_ASM)
+    if (fb->use_avx2) {
+        fbank_fft256_avx2(re, im, fb->tw256_re, fb->tw256_im);
+    } else
+#endif
+    {
+        fft256_c99(re, im, fb->tw256_re, fb->tw256_im);
+    }
 
-    /* zero-pad to 512 and run the radix-2 FFT */
-    for (int i = 0; i < FBANK_FRAME_LEN; i++) { re[i] = buf[i]; im[i] = 0.0; }
-    for (int i = FBANK_FRAME_LEN; i < FBANK_FFT_SIZE; i++) { re[i] = 0.0; im[i] = 0.0; }
+    /* 4. Unpack 512-pt real-FFT power spectrum |X[0..256]|^2. */
+    double dc = re[0] + im[0];
+    double nyq = re[0] - im[0];
+    power[0] = dc * dc;
+    power[256] = nyq * nyq;
+    power[128] = re[128] * re[128] + im[128] * im[128];
 
-    fft_radix2_d(re, im, FBANK_FFT_SIZE);
-    for (int k = 0; k < FBANK_FFT_BINS; k++) {
-        power[k] = re[k] * re[k] + im[k] * im[k];
+    for (int k = 1; k < FBANK_HALF_FFT / 2; k++) {
+        int m = FBANK_HALF_FFT - k;
+        double rk = re[k], ik = im[k];
+        double rm = re[m], im_m = im[m];
+
+        double a_re = 0.5 * (rk + rm);
+        double a_im = 0.5 * (ik - im_m);
+        double b_re = 0.5 * (ik + im_m);
+        double b_im = -0.5 * (rk - rm);
+
+        double wr = fb->rfft_re[k];
+        double wi = fb->rfft_im[k];
+        double t_re = b_re * wr - b_im * wi;
+        double t_im = b_re * wi + b_im * wr;
+
+        double xk_re = a_re + t_re;
+        double xk_im = a_im + t_im;
+        double xm_re = a_re - t_re;
+        double xm_im = a_im - t_im;
+
+        power[k] = xk_re * xk_re + xk_im * xk_im;
+        power[m] = xm_re * xm_re + xm_im * xm_im;
+    }
+    power[257] = 0.0;
+    power[258] = 0.0;
+    power[259] = 0.0;
+    power[260] = 0.0;
+
+    /* 5. Sparse mel filterbank projection + log compression. */
+#if defined(__x86_64__) && defined(QASR_HAS_AVX2_ASM)
+    if (fb->use_avx2) {
+        fbank_mel_dot_avx2(power, fb->mel_weights, fb->mel_start,
+                           fb->mel_len4, fb->mel_woff, energies);
+    } else
+#endif
+    {
+        mel_dot_c99(fb, power, energies);
     }
 
     for (int mb = 0; mb < FBANK_NUM_BINS; mb++) {
-        double sum = 0.0;
-        for (int k = 0; k < FBANK_FFT_BINS; k++) {
-            sum += power[k] * (double)fb->mel_filters[mb][k];
-        }
-        out_mel[mb] = (float)log(fmax(sum, (double)EPSILON));
+        double e = energies[mb];
+        if (e < EPSILON) e = EPSILON;
+        out_mel[mb] = (float)log(e);
+    }
+}
+
+void fbank_compute_frames_offset(Fbank* fb, const float* samples, int sample_count,
+                                 int64_t base_sample, int first_frame,
+                                 int frame_count, bool reflect_right, float* output) {
+    if (!fb || !samples || !output || sample_count <= 0 || frame_count <= 0) return;
+    if (!fb->initialized) fbank_init(fb);
+
+    const int left_pad = FBANK_FRAME_LEN / 2 - FBANK_FRAME_SHIFT / 2; /* 120 */
+    const bool reflect_left = (base_sample == 0);
+
+    for (int t = 0; t < frame_count; t++) {
+        int64_t abs_start = (int64_t)(first_frame + t) * FBANK_FRAME_SHIFT - left_pad;
+        int local_start = (int)(abs_start - base_sample);
+        fbank_frame_at(fb, samples, sample_count, local_start,
+                       reflect_left, reflect_right,
+                       output + (size_t)t * FBANK_NUM_BINS);
     }
 }
 
 void fbank_compute_frames(Fbank* fb, const float* samples, int sample_count,
                           int first_frame, int frame_count, float* output) {
-    if (!fb->initialized) fbank_init(fb);
-    if (sample_count <= 0 || frame_count <= 0) return;
-
-    /* torchaudio snip_edges=False: the frame grid is offset so that frame k is
-     * centred on sample k*shift, i.e. it spans absolute samples
-     * [k*shift - (window/2 - shift/2), k*shift + ...) = [k*160 - 120, k*160 + 280).
-     * Dropping this -120 offset shifts every frame by 120 samples and makes the
-     * features disagree with kaldi.fbank even though the FFT is correct. */
-    const int left_pad = FBANK_FRAME_LEN / 2 - FBANK_FRAME_SHIFT / 2; /* 120 */
-
-    for (int t = 0; t < frame_count; t++) {
-        int start = (first_frame + t) * FBANK_FRAME_SHIFT - left_pad;
-        fbank_frame_at(fb, samples, sample_count, start,
-                       output + (size_t)t * FBANK_NUM_BINS);
-    }
+    fbank_compute_frames_offset(fb, samples, sample_count, 0,
+                                first_frame, frame_count, true, output);
 }
 
 void fbank_compute(Fbank* fb, const float* samples, int sample_count,
-                    float output[FBANK_CHUNK_FRAMES][FBANK_NUM_BINS]) {
-    if (!fb->initialized) fbank_init(fb);
+                   float output[FBANK_CHUNK_FRAMES][FBANK_NUM_BINS]) {
+    fbank_compute_frames(fb, samples, sample_count, 0,
+                         FBANK_CHUNK_FRAMES, &output[0][0]);
+}
 
-    int window_size = FBANK_FRAME_LEN;    /* 400 */
-    int window_shift = FBANK_FRAME_SHIFT; /* 160 */
-    int pad = window_size / 2 - window_shift / 2;  /* 120 - matches torchaudio snip_edges=False */
-
-    /* Build padded waveform: [reflected_left | original | reflected_right]
-     * torchaudio's _get_strided:
-     *   reversed_waveform = flip(waveform)
-     *   pad_left = reversed_waveform[-pad:] = first 120 samples of original, reversed
-     *   pad_right = reversed_waveform = entire original reversed
-     *   padded = cat([pad_left, waveform, pad_right]) */
-    int padded_len = sample_count + pad + sample_count;
-    float* padded = (float*)malloc(padded_len * sizeof(float));
-
-    /* Left pad: first 120 samples of original, reversed (indices 119 down to 0) */
-    for (int i = 0; i < pad; i++) padded[i] = samples[pad - 1 - i];
-    /* Original waveform */
-    memcpy(padded + pad, samples, sample_count * sizeof(float));
-    /* Right pad: entire original reversed (indices sample_count-1 down to 0) */
-    for (int i = 0; i < sample_count; i++) padded[pad + sample_count + i] = samples[sample_count - 1 - i];
-
-    float re[FBANK_FFT_SIZE], im[FBANK_FFT_SIZE];
-    float power[FBANK_FFT_BINS];
-
-    /* Torchaudio produces 63 frames for 10000 samples with snip_edges=False.
-     * The reference decoder uses frames [0:61] (ptr=0).
-     * We replicate by starting at frame index 0. */
-    const int frame_offset = 0;
-
-    for (int t = 0; t < FBANK_CHUNK_FRAMES; t++) {
-        int start = (t + frame_offset) * window_shift;
-
-        /* Extract frame, zero-pad to FFT_SIZE */
-        for (int i = 0; i < window_size; i++) re[i] = padded[start + i];
-        for (int i = window_size; i < FBANK_FFT_SIZE; i++) re[i] = 0.0f;
-        for (int i = 0; i < FBANK_FFT_SIZE; i++) im[i] = 0.0f;
-
-        /* remove_dc_offset */
-        float mean = 0.0f;
-        for (int i = 0; i < window_size; i++) mean += re[i];
-        mean /= (float)window_size;
-        for (int i = 0; i < window_size; i++) re[i] -= mean;
-
-        /* preemphasis (0.97) */
-        preemphasis(re, window_size, 0.97f);
-
-        /* Apply povey window */
-        for (int i = 0; i < window_size; i++) re[i] *= fb->window[i];
-
-        /* FFT + power spectrum: torchaudio does rfft().abs().pow(2) == re^2+im^2 */
-        fft_radix2(re, im, FBANK_FFT_SIZE);
-        for (int k = 0; k < FBANK_FFT_BINS; k++) {
-            power[k] = re[k] * re[k] + im[k] * im[k];
-        }
-
-        /* Mel filterbank over raw powers, then clamp+log */
-        for (int mb = 0; mb < FBANK_NUM_BINS; mb++) {
-            float sum = 0.0f;
-            for (int k = 0; k < FBANK_FFT_BINS; k++) {
-                sum += power[k] * fb->mel_filters[mb][k];
-            }
-            output[t][mb] = logf(fmaxf(sum, EPSILON));
+int qasr_argmax_f32(const float* data, int n, bool use_avx2) {
+    if (!data || n <= 1) return 0;
+#if defined(__x86_64__) && defined(QASR_HAS_AVX2_ASM)
+    if (use_avx2) {
+        return qasr_argmax_f32_avx2(data, n);
+    }
+#else
+    (void)use_avx2;
+#endif
+    float best_val = data[0];
+    int best_idx = 0;
+    for (int i = 1; i < n; i++) {
+        if (data[i] > best_val) {
+            best_val = data[i];
+            best_idx = i;
         }
     }
-
-    free(padded);
+    return best_idx;
 }
