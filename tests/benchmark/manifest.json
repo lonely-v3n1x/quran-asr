@@ -1,0 +1,202 @@
+{
+  "clips": [
+    {
+      "id": "ar.alafasy/fatiha",
+      "reciter": "ar.alafasy",
+      "surah": 1,
+      "ayah_start": 1,
+      "ayah_end": 7,
+      "path": "tests/benchmark/audio/ar.alafasy/fatiha.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/kursi",
+      "reciter": "ar.alafasy",
+      "surah": 2,
+      "ayah_start": 255,
+      "ayah_end": 255,
+      "path": "tests/benchmark/audio/ar.alafasy/kursi.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/yasin1_5",
+      "reciter": "ar.alafasy",
+      "surah": 36,
+      "ayah_start": 1,
+      "ayah_end": 5,
+      "path": "tests/benchmark/audio/ar.alafasy/yasin1_5.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/rahman1_6",
+      "reciter": "ar.alafasy",
+      "surah": 55,
+      "ayah_start": 1,
+      "ayah_end": 6,
+      "path": "tests/benchmark/audio/ar.alafasy/rahman1_6.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/rahman13",
+      "reciter": "ar.alafasy",
+      "surah": 55,
+      "ayah_start": 13,
+      "ayah_end": 13,
+      "path": "tests/benchmark/audio/ar.alafasy/rahman13.wav",
+      "ambiguous_isolated": true
+    },
+    {
+      "id": "ar.alafasy/mulk1_3",
+      "reciter": "ar.alafasy",
+      "surah": 67,
+      "ayah_start": 1,
+      "ayah_end": 3,
+      "path": "tests/benchmark/audio/ar.alafasy/mulk1_3.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/asr",
+      "reciter": "ar.alafasy",
+      "surah": 103,
+      "ayah_start": 1,
+      "ayah_end": 3,
+      "path": "tests/benchmark/audio/ar.alafasy/asr.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/kawthar",
+      "reciter": "ar.alafasy",
+      "surah": 108,
+      "ayah_start": 1,
+      "ayah_end": 3,
+      "path": "tests/benchmark/audio/ar.alafasy/kawthar.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/ikhlas",
+      "reciter": "ar.alafasy",
+      "surah": 112,
+      "ayah_start": 1,
+      "ayah_end": 4,
+      "path": "tests/benchmark/audio/ar.alafasy/ikhlas.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/falaq",
+      "reciter": "ar.alafasy",
+      "surah": 113,
+      "ayah_start": 1,
+      "ayah_end": 5,
+      "path": "tests/benchmark/audio/ar.alafasy/falaq.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.alafasy/nas",
+      "reciter": "ar.alafasy",
+      "surah": 114,
+      "ayah_start": 1,
+      "ayah_end": 6,
+      "path": "tests/benchmark/audio/ar.alafasy/nas.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/fatiha",
+      "reciter": "ar.husary",
+      "surah": 1,
+      "ayah_start": 1,
+      "ayah_end": 7,
+      "path": "tests/benchmark/audio/ar.husary/fatiha.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/kursi",
+      "reciter": "ar.husary",
+      "surah": 2,
+      "ayah_start": 255,
+      "ayah_end": 255,
+      "path": "tests/benchmark/audio/ar.husary/kursi.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/yasin1_5",
+      "reciter": "ar.husary",
+      "surah": 36,
+      "ayah_start": 1,
+      "ayah_end": 5,
+      "path": "tests/benchmark/audio/ar.husary/yasin1_5.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/rahman1_6",
+      "reciter": "ar.husary",
+      "surah": 55,
+      "ayah_start": 1,
+      "ayah_end": 6,
+      "path": "tests/benchmark/audio/ar.husary/rahman1_6.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/rahman13",
+      "reciter": "ar.husary",
+      "surah": 55,
+      "ayah_start": 13,
+      "ayah_end": 13,
+      "path": "tests/benchmark/audio/ar.husary/rahman13.wav",
+      "ambiguous_isolated": true
+    },
+    {
+      "id": "ar.husary/mulk1_3",
+      "reciter": "ar.husary",
+      "surah": 67,
+      "ayah_start": 1,
+      "ayah_end": 3,
+      "path": "tests/benchmark/audio/ar.husary/mulk1_3.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/asr",
+      "reciter": "ar.husary",
+      "surah": 103,
+      "ayah_start": 1,
+      "ayah_end": 3,
+      "path": "tests/benchmark/audio/ar.husary/asr.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/kawthar",
+      "reciter": "ar.husary",
+      "surah": 108,
+      "ayah_start": 1,
+      "ayah_end": 3,
+      "path": "tests/benchmark/audio/ar.husary/kawthar.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/ikhlas",
+      "reciter": "ar.husary",
+      "surah": 112,
+      "ayah_start": 1,
+      "ayah_end": 4,
+      "path": "tests/benchmark/audio/ar.husary/ikhlas.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/falaq",
+      "reciter": "ar.husary",
+      "surah": 113,
+      "ayah_start": 1,
+      "ayah_end": 5,
+      "path": "tests/benchmark/audio/ar.husary/falaq.wav",
+      "ambiguous_isolated": false
+    },
+    {
+      "id": "ar.husary/nas",
+      "reciter": "ar.husary",
+      "surah": 114,
+      "ayah_start": 1,
+      "ayah_end": 6,
+      "path": "tests/benchmark/audio/ar.husary/nas.wav",
+      "ambiguous_isolated": false
+    }
+  ]
+}

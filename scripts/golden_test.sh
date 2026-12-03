@@ -2,7 +2,7 @@
 # Golden gate: the 8 s Al-Fātiḥah clip must decode to the committed transcript,
 # byte-identical (VALIDATION.md §4.3: 192/192 frames, identical transcript).
 #
-# Needs: build/quran_asr built + models/ populated. Skips with exit 0 and a
+# Needs: quran_asr built + models/ populated. Skips with exit 0 and a
 # message when the model is absent, so CI without the 73 MB binary stays green.
 set -euo pipefail
 
@@ -30,8 +30,21 @@ if [ ! -f "$MODEL" ]; then
   fi
 fi
 
-actual="$(QURAN_ASR_MODEL="$MODEL" "$BIN" --file "$CLIP" 2>/dev/null \
-          | sed -n 's/^TRANSCRIPT: //p')"
+err_file="$(mktemp)"
+trap 'rm -f "$err_file"' EXIT
+
+set +e
+out="$(QURAN_ASR_MODEL="$MODEL" "$BIN" --file "$CLIP" 2>"$err_file")"
+rc=$?
+set -e
+
+if [ "$rc" -ne 0 ]; then
+  echo "FAIL: quran_asr exited with code $rc"
+  cat "$err_file" >&2
+  exit "$rc"
+fi
+
+actual="$(printf '%s\n' "$out" | sed -n 's/^TRANSCRIPT: //p')"
 expected="$(cat "$GOLDEN")"
 
 if [ "$actual" != "$expected" ]; then

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Offline Qur'an recitation desk: transcribe on CPU in the browser, lock onto the āyah being recited, and see which lines to practise next.">
+  <title>Quran ASR — Session Desk</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div id="announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  <div id="alert-announcer" class="visually-hidden" role="alert"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 12v2M8 8v8M12 4v16M16 8v8M20 11v2"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <h1>Quran ASR</h1>
+          <span class="brand-sub">Session desk &middot; 6,236 āyāt offline</span>
+        </span>
+      </div>
+
+      <div class="topbar-tools">
+        <span id="offline-badge" class="badge badge-neutral">Checking cache&hellip;</span>
+        <span id="isolation-badge" class="badge badge-neutral">WASM</span>
+        <button type="button" id="theme-toggle" class="icon-btn" aria-pressed="false" title="Switch to dark theme">
+          <span class="visually-hidden">Toggle dark theme</span>
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M20 14.5A8 8 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1" class="shell">
+
+    <section class="intro" aria-labelledby="intro-heading">
+      <p class="eyebrow">CPU &middot; offline &middot; 0.04&times; realtime</p>
+      <h2 id="intro-heading" class="intro-title">Your session, measured line by line</h2>
+      <p class="intro-body">
+        Upload or record a recitation, then read the transcript beside per-step confidence, the
+        locked sūrah and āyah, and the phrases the tutor asks you to repeat. Nothing leaves this device.
+      </p>
+    </section>
+
+    <div id="error-banner" class="error-banner" hidden>
+      <div class="error-copy">
+        <strong id="error-title">Engine could not start</strong>
+        <span id="error-detail"></span>
+      </div>
+      <button type="button" id="btn-retry" class="btn btn-secondary">Retry load</button>
+    </div>
+
+    <div class="desk">
+      <div class="desk-main">
+
+        <section class="panel console" aria-labelledby="console-heading">
+          <div class="panel-head">
+            <div>
+              <h3 id="console-heading" class="panel-title">Session console</h3>
+              <p class="panel-sub" id="session-state">Idle &middot; engine not loaded</p>
+            </div>
+            <span id="track-state-badge" class="badge badge-neutral">SEARCHING</span>
+          </div>
+
+          <div class="segmented" role="tablist" aria-label="Session mode">
+            <button type="button" role="tab" id="tab-tracker" aria-selected="true" aria-controls="panel-tracker" class="seg-btn active">
+              Verse tracker
+            </button>
+            <button type="button" role="tab" id="tab-tutor" aria-selected="false" aria-controls="panel-tutor" class="seg-btn" tabindex="-1">
+              Reciter tutor
+            </button>
+          </div>
+
+          <div class="transport">
+            <button type="button" id="btn-mic" class="btn btn-primary btn-lg" disabled>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>
+              </svg>
+              <span id="mic-label">Start listening</span>
+            </button>
+            <label for="audio-file-input" class="btn btn-secondary" id="lbl-audio-file" aria-disabled="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 16V4m0 0 4 4m-4-4L8 8M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+              </svg>
+              Transcribe a file
+              <input id="audio-file-input" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" class="visually-hidden" disabled>
+            </label>
+            <button type="button" id="btn-reset" class="btn btn-ghost" disabled>Reset session</button>
+          </div>
+
+          <div class="wave-strip">
+            <canvas id="wave-canvas" width="640" height="64" aria-hidden="true"></canvas>
+            <div class="wave-meta">
+              <span id="perf-readout" class="num">Ready</span>
+              <span class="kbd-hint"><kbd>Space</kbd> record &middot; <kbd>R</kbd> reset &middot; <kbd>1</kbd><kbd>2</kbd> modes</span>
+            </div>
+          </div>
+
+          <div class="setup-strip">
+            <div class="setup-copy">
+              <strong>Offline engine</strong>
+              <span id="load-status">Load the cached model once; it stays in IndexedDB for every later session.</span>
+            </div>
+            <div class="setup-actions">
+              <button type="button" id="btn-load-assets" class="btn btn-secondary btn-sm">Load offline assets</button>
+              <label for="model-file-input" class="btn btn-ghost btn-sm">
+                Import .onnx
+                <input id="model-file-input" type="file" accept=".onnx" class="visually-hidden">
+              </label>
+            </div>
+            <progress id="load-progress" max="100" value="0" aria-label="Asset load progress">0%</progress>
+          </div>
+        </section>
+
+        <section id="panel-tracker" role="tabpanel" aria-labelledby="tab-tracker" tabindex="0" class="panel">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Live verse lock</h3>
+              <p class="panel-sub">Shazam-style match across all 6,236 āyāt</p>
+            </div>
+            <div class="lock-score">
+              <svg id="lock-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true">
+                <polyline id="lock-spark-line" points="" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+              </svg>
+              <span id="lock-score-value" class="num">0.00</span>
+            </div>
+          </div>
+
+          <div class="lock-ref-row">
+            <strong id="track-ref" class="lock-ref">—</strong>
+            <span id="track-scores" class="muted-meta">Waiting for audio.</span>
+          </div>
+
+          <p id="track-ayah-text" class="arabic-display" lang="ar" dir="rtl" aria-label="Matched Qur'an verse"></p>
+          <p id="track-alt" class="muted-meta" role="status"></p>
+        </section>
+
+        <section id="panel-tutor" role="tabpanel" aria-labelledby="tab-tutor" tabindex="0" class="panel" hidden>
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title">Reciter tutor</h3>
+              <p class="panel-sub">Word accuracy and tajwīd telemetry for the selected rukūʿ</p>
+            </div>
+          </div>
+
+          <div class="tutor-toolbar">
+            <div class="field">
+              <label for="select-surah">Sūrah</label>
+              <select id="select-surah" disabled></select>
+            </div>
+            <div class="field field-narrow">
+              <label for="input-ayah-start">From āyah</label>
+              <input id="input-ayah-start" type="number" inputmode="numeric" min="1" max="286" value="1">
+            </div>
+            <div class="field field-narrow">
+              <label for="input-ayah-end">To āyah</label>
+              <input id="input-ayah-end" type="number" inputmode="numeric" min="1" max="286" value="7">
+            </div>
+            <div class="check-field">
+              <input id="chk-auto-follow" type="checkbox" checked>
+              <label for="chk-auto-follow">Follow the verse lock</label>
+            </div>
+          </div>
+
+          <div class="metrics" aria-label="Tajwīd telemetry">
+            <div class="metric">
+              <span class="metric-label">Word accuracy</span>
+              <strong id="tutor-acc" class="metric-value num">—</strong>
+              <div class="meter" aria-hidden="true"><span id="tutor-acc-bar" class="meter-fill"></span></div>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Madd length</span>
+              <strong id="tutor-madd" class="metric-value num">0</strong>
+              <span class="metric-note">counts held</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Ghunnah</span>
+              <strong id="tutor-ghunnah" class="metric-value num">0 / 0</strong>
+              <span class="metric-note">heard / expected</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Qalqalah</span>
+              <strong id="tutor-qalqalah" class="metric-value num">0 / 0</strong>
+              <span class="metric-note">heard / expected</span>
+            </div>
+          </div>
+
+          <div id="tutor-warnings" class="notice notice-warn" hidden></div>
+          <div id="tutor-hint" class="notice notice-ok" hidden>
+            <span>Next words</span>
+            <strong id="tutor-hint-text" lang="ar" dir="rtl"></strong>
+          </div>
+
+          <div class="word-scroll">
+            <div id="tutor-words" class="word-pills" lang="ar" dir="rtl" aria-label="Word-by-word recitation feedback"></div>
+            <p id="tutor-empty" class="empty-inline">Word feedback appears here once the engine hears a recitation.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="transcript-heading">
+          <div class="panel-head">
+            <div>
+              <h3 id="transcript-heading" class="panel-title">Acoustic transcript</h3>
+              <p class="panel-sub">251-token grapheme + ḥarakāt stream, updated every step</p>
+            </div>
+            <div class="panel-tools">
+              <span id="step-counter" class="num muted-meta">0 steps</span>
+              <button type="button" id="btn-export" class="btn btn-ghost btn-sm" disabled>Export .txt</button>
+            </div>
+          </div>
+          <div id="transcript-body" class="transcript-body">
+            <p id="raw-transcript" class="arabic-transcript" lang="ar" dir="rtl">Waiting for audio&hellip;</p>
+            <div id="transcript-skeleton" class="skeleton-lines" hidden aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="desk-rail" aria-label="Session telemetry and review">
+        <section class="panel" aria-labelledby="telemetry-heading">
+          <div class="panel-head">
+            <h3 id="telemetry-heading" class="panel-title">Run telemetry</h3>
+          </div>
+          <div class="stat-grid">
+            <div class="stat">
+              <span class="stat-label">Inference</span>
+              <strong id="stat-infer" class="stat-value num">—</strong>
+              <span class="stat-unit">ms per step</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Realtime factor</span>
+              <strong id="stat-rtf" class="stat-value num">—</strong>
+              <span class="stat-unit">lower is better</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Audio analysed</span>
+              <strong id="stat-audio" class="stat-value num">0.0s</strong>
+              <span class="stat-unit">16 kHz mono</span>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Āyāt locked</span>
+              <strong id="stat-locks" class="stat-value num">0</strong>
+              <span class="stat-unit">this session</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="review-heading">
+          <div class="panel-head">
+            <div>
+              <h3 id="review-heading" class="panel-title">Practise next</h3>
+              <p class="panel-sub">Lines the tutor flagged, newest first</p>
+            </div>
+            <button type="button" id="review-clear" class="btn btn-ghost btn-sm" hidden>Clear</button>
+          </div>
+          <ul id="review-list" class="review-list"></ul>
+          <p id="review-empty" class="empty-inline">Finish a session and any āyah with missed words or short madd lands here.</p>
+        </section>
+
+        <section class="panel" aria-labelledby="history-heading">
+          <div class="panel-head">
+            <div>
+              <h3 id="history-heading" class="panel-title">Recent sessions</h3>
+              <p class="panel-sub"><span id="history-count">0</span> kept on this device</p>
+            </div>
+            <button type="button" id="history-clear" class="btn btn-ghost btn-sm" hidden>Clear</button>
+          </div>
+          <ul id="history-list" class="history-list"></ul>
+          <p id="history-empty" class="empty-inline">No sessions yet. Record or upload a recitation to start the log.</p>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="foot">
+      <span>C99 DSP &middot; Zipformer INT8 &middot; ONNX Runtime Web</span>
+      <span>Works offline after the first load. No audio is uploaded.</span>
+    </footer>
+  </main>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
